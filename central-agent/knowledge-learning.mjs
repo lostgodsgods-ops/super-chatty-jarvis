@@ -121,7 +121,9 @@ export async function approvePendingKnowledge(db, recordId, approval = {}) {
   }
   const id = typeof recordId === "string" ? recordId.trim() : "";
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(id)) return { ok: false, error: "INVALID_RECORD_ID" };
-  if (!db || typeof db.prepare !== "function") return { ok: false, error: "LEARNING_STORAGE_UNAVAILABLE" };
+  if (!db || typeof db.prepare !== "function" || typeof db.batch !== "function") {
+    return { ok: false, error: "LEARNING_STORAGE_UNAVAILABLE" };
+  }
 
   try {
     const pending = await db.prepare(`SELECT id, title, problem, solution, sources_json AS sourcesJson,
@@ -132,20 +134,25 @@ export async function approvePendingKnowledge(db, recordId, approval = {}) {
     if (!pending) return { ok: false, error: "PENDING_KNOWLEDGE_NOT_FOUND" };
 
     const now = new Date().toISOString();
-    const inserted = await db.prepare(`INSERT OR IGNORE INTO verified_knowledge
-      (id, owner_scope, title, problem, solution, sources_json, test_summary, test_evidence_json,
-       confidence, limitations, reuse_instructions, status, created_at, updated_at)
-      SELECT id, 'owner', title, problem, solution, sources_json, test_summary, test_evidence_json,
-       confidence, limitations, reuse_instructions, 'verified', created_at, ?
-      FROM pending_knowledge WHERE id = ? AND owner_scope = 'owner'
-      AND status = 'pending_owner_verification'`).bind(now, id).run();
-    if (Number(inserted?.meta?.changes || 0) !== 1) {
+    // D1 batch executes these statements in one transaction. A failed cleanup
+    // must roll back the verified insert instead of leaving a split-brain record.
+    const [inserted, removed] = await db.batch([
+      db.prepare(`INSERT OR IGNORE INTO verified_knowledge
+        (id, owner_scope, title, problem, solution, sources_json, test_summary, test_evidence_json,
+         confidence, limitations, reuse_instructions, status, created_at, updated_at)
+        SELECT id, 'owner', title, problem, solution, sources_json, test_summary, test_evidence_json,
+         confidence, limitations, reuse_instructions, 'verified', created_at, ?
+        FROM pending_knowledge WHERE id = ? AND owner_scope = 'owner'
+        AND status = 'pending_owner_verification'`).bind(now, id),
+      db.prepare(`DELETE FROM pending_knowledge
+        WHERE id = ? AND owner_scope = 'owner' AND status = 'pending_owner_verification'
+        AND EXISTS (
+          SELECT 1 FROM verified_knowledge
+          WHERE id = ? AND owner_scope = 'owner' AND status = 'verified'
+        )`).bind(id, id)
+    ]);
+    if (Number(inserted?.meta?.changes || 0) !== 1 || Number(removed?.meta?.changes || 0) !== 1) {
       return { ok: false, error: "PENDING_KNOWLEDGE_NOT_FOUND_OR_ALREADY_PROMOTED" };
-    }
-    const removed = await db.prepare(`DELETE FROM pending_knowledge
-      WHERE id = ? AND owner_scope = 'owner' AND status = 'pending_owner_verification'`).bind(id).run();
-    if (Number(removed?.meta?.changes || 0) !== 1) {
-      return { ok: false, error: "PENDING_CLEANUP_FAILED" };
     }
     return {
       ok: true,
