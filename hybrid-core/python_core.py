@@ -119,8 +119,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"ok": False, "code": "NOT_FOUND"})
             return
         expected = os.environ.get("OWNER_SECRET", "")
-        supplied = self.headers.get("X-Owner-Secret", "")
-        if len(expected) < 32 or expected != expected.strip() or "\r" in expected or "\n" in expected or not expected.isascii() or not supplied or not supplied.isascii() or not secrets.compare_digest(supplied, expected):
+        supplied_headers = self.headers.get_all("X-Owner-Secret", [])
+        supplied = supplied_headers[0] if len(supplied_headers) == 1 else ""
+        if len(supplied_headers) != 1 or len(expected) < 32 or expected != expected.strip() or "\r" in expected or "\n" in expected or not expected.isascii() or not supplied or not supplied.isascii() or not secrets.compare_digest(supplied, expected):
             self._event_code = "AUTH_REJECTED"
             self._json(401, {"ok": False, "code": "OWNER_AUTH_REQUIRED"})
             return
