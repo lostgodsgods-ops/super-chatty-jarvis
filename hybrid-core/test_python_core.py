@@ -111,6 +111,34 @@ class HybridCoreHTTPTests(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertEqual(json.loads(body)["code"], "OWNER_AUTH_REQUIRED")
 
+    def test_duplicate_owner_secret_headers_are_rejected_as_ambiguous(self):
+        body = json.dumps({"task": "summarize", "text": "safe test"}).encode("utf-8")
+        raw = (
+            b"POST /v1/execute HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            + f"X-Owner-Secret: {TEST_SECRET}\r\n".encode("ascii")
+            + b"X-Owner-Secret: attacker-controlled-value\r\n"
+            + b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n"
+            + body
+        )
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+            sock.settimeout(3)
+            sock.sendall(raw)
+            chunks = []
+            while True:
+                try:
+                    chunk = sock.recv(4096)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        response = b"".join(chunks)
+        self.assertIn(b" 401 ", response.split(b"\\r\\n", 1)[0])
+        self.assertIn(b'"code":"OWNER_AUTH_REQUIRED"', response)
+
     def test_non_ascii_supplied_owner_secret_is_rejected_without_handler_exception(self):
         status, _, body = self.request(
             json.dumps({"task": "summarize", "text": "safe test"}),
