@@ -1,4 +1,4 @@
-""""Bounded, fail-closed health probe for the REDULTRON Python Core."""
+"""Bounded, fail-closed health probe for the REDULTRON Python Core."""
 from __future__ import annotations
 
 import json
@@ -28,7 +28,6 @@ def _is_render_cold_start_interstitial(error: HTTPError) -> bool:
     if content_type.split(";", 1)[0].strip().lower() != "text/html":
         return False
     try:
-        # Inspect only a small bounded prefix and never print or persist the body.
         body = error.read(4096).decode("utf-8", errors="replace").lower()
     except Exception:
         return False
@@ -80,7 +79,6 @@ def check_health(base_url: str, *, attempts: int = MAX_ATTEMPTS,
         except TimeoutError:
             raise HealthProbeError("REQUEST_TIMEOUT") from None
         except HealthProbeError as error:
-            # Retry only transient HTTP statuses. All schema, content-type and configuration errors fail closed.
             if str(error) not in {"HTTP_502", "HTTP_503", "HTTP_504"} or attempt >= attempts:
                 raise
         if attempt < attempts:
