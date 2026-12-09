@@ -111,6 +111,58 @@ class HybridCoreHTTPTests(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertEqual(json.loads(body)["code"], "OWNER_AUTH_REQUIRED")
 
+    def test_duplicate_owner_secret_headers_are_rejected_as_ambiguous(self):
+        body = json.dumps({"task": "summarize", "text": "safe test"}).encode("utf-8")
+        raw = (
+            b"POST /v1/execute HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            + f"X-Owner-Secret: {TEST_SECRET}\r\n".encode("ascii")
+            + b"X-Owner-Secret: attacker-controlled-value\r\n"
+            + b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n"
+            + body
+        )
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+            sock.settimeout(3)
+            sock.sendall(raw)
+            chunks = []
+            while True:
+                try:
+                    chunk = sock.recv(4096)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        response = b"".join(chunks)
+        self.assertIn(b" 401 ", response.split(b"\\r\\n", 1)[0])
+        self.assertIn(b'"code":"OWNER_AUTH_REQUIRED"', response)
+
+    def test_non_ascii_supplied_owner_secret_is_rejected_without_handler_exception(self):
+        status, _, body = self.request(
+            json.dumps({"task": "summarize", "text": "safe test"}),
+            {"Content-Type": "application/json", "X-Owner-Secret": "invalid-é-owner-secret"},
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body), {"ok": False, "code": "OWNER_AUTH_REQUIRED"})
+
+    def test_non_ascii_configured_owner_secret_is_rejected_without_handler_exception(self):
+        previous_secret = os.environ.get("OWNER_SECRET")
+        os.environ["OWNER_SECRET"] = TEST_SECRET + "é"
+        try:
+            status, _, body = self.request(
+                json.dumps({"task": "summarize", "text": "safe test"}),
+                {"Content-Type": "application/json", "X-Owner-Secret": TEST_SECRET},
+            )
+        finally:
+            if previous_secret is None:
+                os.environ.pop("OWNER_SECRET", None)
+            else:
+                os.environ["OWNER_SECRET"] = previous_secret
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body), {"ok": False, "code": "OWNER_AUTH_REQUIRED"})
+
     def test_rejects_duplicate_content_length(self):
         raw = (
             f"POST /v1/execute HTTP/1.1\r\nHost: localhost\r\n"
@@ -427,6 +479,43 @@ class PythonCoreStartupSecretGuardTests(unittest.TestCase):
                 "OWNER_SECRET must not contain line breaks.",
             )
             self.assertNotIn(TEST_SECRET, str(raised.exception))
+        finally:
+            python_core.SecureThreadingHTTPServer = original_server
+            if previous_secret is None:
+                os.environ.pop("OWNER_SECRET", None)
+            else:
+                os.environ["OWNER_SECRET"] = previous_secret
+            if previous_host is None:
+                os.environ.pop("HOST", None)
+            else:
+                os.environ["HOST"] = previous_host
+            if previous_port is None:
+                os.environ.pop("PORT", None)
+            else:
+                os.environ["PORT"] = previous_port
+
+
+class PythonCoreNonAsciiSecretStartupTests(unittest.TestCase):
+    def test_startup_rejects_non_ascii_owner_secret_without_echoing_it(self):
+        non_ascii_secret = TEST_SECRET + "é"
+        previous_secret = os.environ.get("OWNER_SECRET")
+        previous_host = os.environ.get("HOST")
+        previous_port = os.environ.get("PORT")
+        os.environ["OWNER_SECRET"] = non_ascii_secret
+        os.environ["HOST"] = "127.0.0.1"
+        os.environ["PORT"] = "8788"
+        original_server = python_core.SecureThreadingHTTPServer
+
+        class UnexpectedServer:
+            def __init__(self, *args, **kwargs):
+                raise AssertionError("server must not start with a non-ASCII owner secret")
+
+        python_core.SecureThreadingHTTPServer = UnexpectedServer
+        try:
+            with self.assertRaises(SystemExit) as raised:
+                python_core.main()
+            self.assertEqual(str(raised.exception), "OWNER_SECRET must contain ASCII characters only.")
+            self.assertNotIn(non_ascii_secret, str(raised.exception))
         finally:
             python_core.SecureThreadingHTTPServer = original_server
             if previous_secret is None:

@@ -60,10 +60,11 @@ export function inspectHybridCoreConfiguration(env = {}) {
   const endpointConfigured = endpoint.length > 0;
   const endpointValid = endpointConfigured && parseHybridEndpoint(endpoint) !== null;
   const ownerSecretConfigured = secret.length > 0;
+  // Python secrets.compare_digest requires ASCII strings; reject non-ASCII before the request.
   // Do not silently normalize a shared authentication secret: the sidecar compares
   // the configured value exactly, so surrounding whitespace can cause auth drift.
   const ownerSecretPolicyValid = secret.length >= MIN_OWNER_SECRET_LENGTH &&
-    secret === secret.trim() && !/[\r\n]/.test(secret);
+    secret === secret.trim() && !/[\r\n]/.test(secret) && /^[\x00-\x7F]*$/.test(secret);
 
   let failureCode = null;
   if (!endpointConfigured || !ownerSecretConfigured) failureCode = "HYBRID_CORE_NOT_CONFIGURED";
