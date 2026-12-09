@@ -1,4 +1,4 @@
-"""Bounded, fail-closed health probe for the REDULTRON Python Core."""
+""""Bounded, fail-closed health probe for the REDULTRON Python Core."""
 from __future__ import annotations
 
 import json
@@ -72,8 +72,10 @@ def check_health(base_url: str, *, attempts: int = MAX_ATTEMPTS,
             transient = status in RETRYABLE_STATUSES or _is_render_cold_start_interstitial(error)
             if not transient or attempt >= attempts:
                 raise HealthProbeError("HTTP_" + str(status)) from None
-        except URLError:
-            # Network and DNS errors can indicate a wrong endpoint/configuration; do not hide them with retries.
+        except URLError as error:
+            # urllib wraps socket timeouts in URLError; preserve the safe timeout classification.
+            if isinstance(error.reason, TimeoutError):
+                raise HealthProbeError("REQUEST_TIMEOUT") from None
             raise HealthProbeError("NETWORK_ERROR") from None
         except TimeoutError:
             raise HealthProbeError("REQUEST_TIMEOUT") from None
